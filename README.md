@@ -1,98 +1,132 @@
 # NVP+ Make.com Automation Suite
 
-**The Make.com automations that run sign-up, verification enforcement and subscription changes for Neighborhood Value Plus (NVP+), plus the debugging lessons that made them reliable.**
+**The Make.com automations behind sign-up, verification, billing and rewards for Neighborhood Value Plus (NVP+), and how I moved the source of truth into Supabase while keeping every sign-up flowing.**
 
 ![Status](https://img.shields.io/badge/status-pre--launch-2ea44f)
 ![Make.com](https://img.shields.io/badge/Make.com-automation-6D00CC?logo=make&logoColor=white)
+![Supabase](https://img.shields.io/badge/Supabase-source_of_truth-3ECF8E?logo=supabase&logoColor=white)
 ![Stripe](https://img.shields.io/badge/Stripe-webhooks-635BFF?logo=stripe&logoColor=white)
-![Glide](https://img.shields.io/badge/Glide-app_data-111111)
+![Glide](https://img.shields.io/badge/Glide-app-111111)
 
 Built for [Neighborhood Value Plus](https://neighborhoodvalueplus.com), a neighborhood services platform.
 
 ## At a glance
 
-| Scenario | What it does | Status |
+| Automation | What it does | Status |
 |---|---|---|
-| **Free Signup** | Creates a complete, correctly set-up member account the moment someone signs up | Production-ready |
-| **Verification Enforcer** | Runs every morning and suspends accounts that missed their verification deadline | Production-ready, tested end to end |
+| **Free Signup** | Creates the member account, links it to the Supabase identity record and sends the welcome email, without ever blocking the sign-up | Live-tested |
+| **Paid Signup (Stripe)** | Same identity link for paid residents, run as a parallel branch so checkout stays fast | Rebuilt and validated |
+| **Verification** | Limits or suspends accounts that haven't verified their address in time. The decision itself now lives in Supabase. | Live |
 | **Subscription Status Handler** | Reacts to Stripe subscription changes (cancelled, past due, reactivated) | In progress |
-| **Supporting automations** | Emergency auto-assign, contractor job assignment, connection requests, family profiles, ad-watch rewards, scheduled resets and expirations, Twilio SMS and OneSignal push alerts | Built |
+| **Survey rewards** | Captures paid survey completions, credits the right member and reverses rewards the survey partner takes back | Built and tested end to end |
+| **Supabase Router** | One Make entry point that passes app requests to Supabase and sends the result back to the app | Live |
 
 ## The problem
 
-NVP+ members pay, verify their address and earn access to services. Every one of those steps changes what a member can see in the app. If an account is created with a missing field, or a status is spelled differently in two places, a paying member can be locked out, or an unverified one can get in. Doing this by hand doesn't scale past a few dozen people.
+NVP+ members pay, verify their address and earn rewards. Every one of those steps changes what a member can see and spend in the app. A missing field, a status spelled two ways, or a reward written twice can lock out a paying member or pay someone who shouldn't be paid. The automations have to be correct, and they have to keep working while the data underneath them moves.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     subgraph Signup
-        A["New sign-up"] --> B["Make.com webhook"]
-        B --> C["Find member by email"]
-        C --> D["Create member row<br/>with every field set"]
+        A["Free or paid sign-up"] --> B["Create member in the app"]
+        B --> C["Wait for the app's member ID"]
+        C -->|found| D["Link to Supabase identity"]
+        C -->|still missing after retry| E["Pending queue in Supabase"]
+        D --> F["Welcome email"]
+        E --> F
     end
-    subgraph Daily["Every day, 6:00 AM Pacific"]
-        E["Scheduler"] --> F["Load members"]
-        F --> G["Iterator + filter:<br/>unverified and past deadline?"]
-        G --> H["Suspend account"]
+    subgraph Rewards
+        G["Survey partner webhook"] --> H["Look up member in Supabase"]
+        H --> I["Record completion"]
+        J["Partner reversal"] --> K["Raw log"] --> L["Negative ledger entry"]
     end
     subgraph Billing
-        I["Stripe subscription<br/>updated / deleted"] --> J["Router"]
-        J --> K["Cancelled"]
-        J --> L["Past due"]
-        J --> M["Reactivated"]
+        M["Stripe subscription<br/>updated / deleted"] --> N["Router"]
+    end
+    subgraph Router["Supabase Router"]
+        O["App request"] --> P["Supabase function"] --> Q["Result back to the app"]
     end
 ```
 
-## How each scenario works
+## How the main automations work
 
 ### 1. Free Signup
 
-- A webhook receives the new sign-up.
-- Make checks the member table for that email first.
-- A router sends new and existing members down separate paths.
-- The new member row is written with every field the app depends on: status **Active**, verification **Unverified**, a starting trust score of 50, six monthly activity counters at zero, and the onboarding fields set for a first visit.
+- The app creates the member row, but it fills in its own member ID a few seconds later, not at the moment the row is made.
+- So Make waits 3 seconds, looks the member up, and checks whether the ID is there.
+- If it isn't, Make waits and checks once more.
+- If it's still missing, the member goes into a pending queue in Supabase to be matched later, instead of failing.
+- Every one of the three paths ends with the welcome email, so no new member is ever left waiting on a background sync.
 
-### 2. Verification Enforcer
+### 2. Paid Signup (Stripe)
 
-- Runs every day at 6:00 AM Pacific.
-- **Free members** must verify before they get meaningful features, so an unverified free account is suspended right away.
-- **Paid members** get a 30-day grace period from sign-up. Once that deadline passes without verification, the account is suspended.
-- Suspension changes three fields together (status, active flag and account status), so every screen in the app agrees on what happened.
+- Paid residents need the same identity link, because survey rewards are credited by looking members up in Supabase. Before this fix, paid members were invisible to that lookup.
+- I added the same wait, retry and pending pattern as a second, parallel branch next to the welcome email, so checkout speed didn't change.
+- Only the resident path gets it. Business sponsors and creators don't take surveys, so they don't need the link.
 
-### 3. Subscription Status Handler (in progress)
+### 3. Verification
 
-- Listens for Stripe's subscription updated and subscription deleted events.
-- A router sends each event to a cancelled, past-due or reactivated path. The cancelled path is partly built; the other two are next.
+- New members have a set window to verify their address, with limited access until they do.
+- When an account is suspended, every related field changes together, so every screen in the app agrees.
+- Since November 2026 the verification decision runs in Supabase, called through the Supabase Router, so the rule lives in one place.
+
+### 4. Survey rewards and reversals
+
+- When a member finishes a paid partner survey, the partner calls a Make webhook.
+- Make looks the member up in Supabase and records the completion there. I chose Supabase over the app's own tables on purpose, so payout data has one home.
+- When the partner later reverses a completion, a raw logger stores the event exactly as received, and a separate writer adds a negative reward entry and marks it processed, so a reversal can never be applied twice. I tested this end to end on a test account.
+
+### 5. Supabase Router
+
+- In November 2026 I decided to move every system's source of truth into Supabase.
+- New features are called straight from the app. Make keeps the jobs it's best at: Stripe events, scheduled runs, and a router that passes app requests to Supabase functions and sends the answer back.
 
 ## Engineering decisions
 
 | Decision | Why |
 |---|---|
-| Iterator + filter instead of a database query for the daily check | Glide only supports SQL filtering on its Big Tables. The member table is a native table, so filtering in Make was the reliable option. |
-| No grace period for free members, 30 days for paid members | Paid members have already shown commitment and deserve time. Free accounts are the easiest to abuse. |
-| Look up by email before creating a member | Prevents duplicate accounts when someone signs up twice. |
-| Removed referral credits from the free sign-up path | The business rule is that free sign-ups don't earn referral rewards. Leaving the old modules in would have paid out by mistake. |
+| Never block a sign-up on a background sync | A pending queue can be matched later. A lost sign-up can't be recovered. |
+| Parallel branch for the paid identity link | Checkout speed is what paying members notice. The sync can finish a few seconds later. |
+| Survey and payout data in Supabase, not the app's tables | One home for money-related data, with database-level rules and audit history. |
+| Log reversals raw before acting on them | The partner's status codes weren't fully documented, so I keep the original event and only act on what I can match. |
+| Iterator + filter instead of a database query for app lookups | Glide only supports SQL filtering on its Big Tables. The member table is a regular table, so filtering in Make was the reliable option. |
 | One exact spelling for every status value | Visibility rules in the app compare text exactly, so "active" and "Active" are different values. |
+| Failure alerts to a watched inbox | Make emails on any failed run or switched-off scenario. Sending them to an inbox I check daily means a failure reaches me instead of waiting in run history. |
 
 ## What broke and how I fixed it
 
 | Problem | How I found it | Fix |
 |---|---|---|
-| Paying members could fail visibility checks | Stripe-side modules wrote `active` while the app's filters looked for `Active`. I traced it to the specific onboarding modules that wrote the lowercase value. | Standardized on `Active` everywhere and confirmed the fix in testing. |
-| Writes that "succeeded" but changed nothing | Glide's table-write call returned HTTP 200 even when the write failed | I never trust the status code alone. After every important write, I read the actual row back to confirm it changed. |
-| The sign-up lookup returned nothing | The query used an internal column ID where Glide expected the display column name | Rewrote the query with the display name and fixed the router's filter logic |
-| New members were missing fields | The table write mapped to the wrong column IDs | Rebuilt the write module field by field and re-tested |
-| Emergency alerts failed to send | An emoji in the push notification body broke the JSON sent to OneSignal | Fixed the message encoding |
-| Row ID references failed | Make's formula language needs `$rowID` wrapped in backticks | Escaped it in every formula that uses it |
+| Sign-ups failed to link to Supabase | The app's member ID is filled in a few seconds after the row is created, so an instant write hit a required-field error | Wait, retry once, then fall back to a pending queue. Every path still sends the welcome email. |
+| Make refused to save a scenario with a router after an if/else | Confirmed with Make support: an if/else left open blocks every later router in the same flow, even one that isn't nested inside it | Close every if/else (and every nested level) with its own Merge before any router |
+| Paying members could fail visibility checks | Some modules wrote `active` while the app's filters looked for `Active` | Standardized on `Active` everywhere and confirmed the fix in testing |
+| Writes that "succeeded" but changed nothing | Glide's table-write call returned HTTP 200 even when the write failed | After every important write, I read the row back to confirm it changed |
+
+## What I retired
+
+When the product changed, I turned off the automations that no longer fit instead of leaving them running, and moved the jobs that still mattered into Supabase. Fewer moving parts means fewer silent failures.
 
 ## Limitations and next steps
 
 - **Subscription Status Handler:** finish the past-due and reactivated paths, then test each with Stripe's test events.
-- **Paid sign-up:** two date fields (created date and join date) aren't written yet on the paid path.
-- **Monitoring:** add an alert when any scenario run fails, instead of checking run history by hand.
+- **Finish the move to Supabase:** point the remaining app actions at Supabase functions and remove the old Make steps they replace.
 
 ## What's in this repository
 
-- `README.md`: this write-up.
-- The scenario exports aren't published, because they contain app and table IDs. This write-up describes the logic instead.
+| Path | What it is |
+|---|---|
+| `README.md` | This write-up |
+| `samples/` | Example webhook payloads and run outcomes, all with made-up data |
+| `logic/signup_link.py` | A plain-Python model of the sign-up link and the reversal rule, so the logic can be read and tested |
+| `logic/test_signup_link.py` | Tests for the three sign-up outcomes and for a reversal that is only applied once |
+
+Run the tests with Python 3, no installs needed:
+
+```bash
+cd logic
+python3 test_signup_link.py
+```
+
+The real scenario exports aren't published, because they contain app and table IDs. The samples and the logic model show how the scenarios behave without exposing them.
