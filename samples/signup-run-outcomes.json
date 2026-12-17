@@ -1,0 +1,23 @@
+[
+  {
+    "case": "ID ready on the first check",
+    "email": "ava.example@example.com",
+    "checks": 1,
+    "result": "linked",
+    "welcome_email_sent": true
+  },
+  {
+    "case": "ID ready on the retry",
+    "email": "ben.example@example.com",
+    "checks": 2,
+    "result": "linked",
+    "welcome_email_sent": true
+  },
+  {
+    "case": "ID still missing after the retry",
+    "email": "cara.example@example.com",
+    "checks": 2,
+    "result": "queued_for_matching",
+    "welcome_email_sent": true
+  }
+]
