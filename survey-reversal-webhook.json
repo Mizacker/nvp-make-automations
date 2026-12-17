@@ -1,0 +1,14 @@
+{
+  "received": {
+    "event": "survey.reversed",
+    "attempt_id": "attempt-EXAMPLE-7f3a",
+    "received_at": "2026-12-03T09:10:05Z"
+  },
+  "ledger_entry_written": {
+    "member_ref": "member-EXAMPLE-0042",
+    "amount": -50,
+    "reason": "partner reversal",
+    "source_attempt_id": "attempt-EXAMPLE-7f3a"
+  },
+  "applied_again_if_resent": false
+}
