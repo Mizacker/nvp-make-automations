@@ -1,6 +1,6 @@
-# NVP+ Make.com Automation Suite
+# Neighborhood Value Plus Make.com Automation Suite
 
-**The Make.com automations behind sign-up, verification, billing and rewards for Neighborhood Value Plus (NVP+), and how I moved the source of truth into Supabase while keeping every sign-up flowing.**
+**The Make.com automations behind sign-up, verification, billing and rewards for Neighborhood Value Plus, and how I moved the source of truth into Supabase while keeping every sign-up flowing.**
 
 ![Status](https://img.shields.io/badge/status-pre--launch-2ea44f)
 ![Make.com](https://img.shields.io/badge/Make.com-automation-6D00CC?logo=make&logoColor=white)
@@ -23,7 +23,7 @@ Built for [Neighborhood Value Plus](https://neighborhoodvalueplus.com), a neighb
 
 ## The problem
 
-NVP+ members pay, verify their address and earn rewards. Every one of those steps changes what a member can see and spend in the app. A missing field, a status spelled two ways, or a reward written twice can lock out a paying member or pay someone who shouldn't be paid. The automations have to be correct, and they have to keep working while the data underneath them moves.
+Neighborhood Value Plus members pay, verify their address and earn rewards. Every one of those steps changes what a member can see and spend in the app. A missing field, a status spelled two ways, or a reward written twice can lock out a paying member or pay someone who shouldn't be paid. The automations have to be correct, and they have to keep working while the data underneath them moves.
 
 ## Architecture
 
